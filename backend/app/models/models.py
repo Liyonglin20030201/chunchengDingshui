@@ -42,6 +42,7 @@ class Product(Base):
     stock = Column(Integer, default=0)
     image = Column(String(255), nullable=True)
     category_id = Column(Integer, ForeignKey("categories.id"))
+    sort_order = Column(Integer, default=0)
     is_hot = Column(Boolean, default=False)
     is_new = Column(Boolean, default=False)
     is_active = Column(Boolean, default=True)

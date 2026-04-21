@@ -1,96 +1,232 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from datetime import datetime, timedelta
-from typing import Optional
-import bcrypt
-import jwt
+from typing import Optional, List
+from datetime import datetime
+import random
+import string
 from app.database import get_db
-from app.models import User
-from app.schemas import UserCreate, UserResponse, Token, UserLogin
-from app.config import settings
+from app.models import User, Order, OrderItem, CartItem, Product, Address, Store
+from app.schemas import OrderCreate, OrderResponse, OrderListResponse
+from app.routers.auth import get_current_user
 
 router = APIRouter()
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return bcrypt.checkpw(plain_password.encode('utf-8'), hashed_password.encode('utf-8'))
+DELIVERY_FEE = 5.0
+FREE_DELIVERY_THRESHOLD = 50.0
 
-def get_password_hash(password: str) -> str:
-    return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+def generate_order_no():
+    timestamp = datetime.now().strftime('%Y%m%d%H%M%S')
+    random_str = ''.join(random.choices(string.digits, k=6))
+    return f"CC{timestamp}{random_str}"
 
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
-    to_encode = data.copy()
-    if expires_delta:
-        expire = datetime.utcnow() + expires_delta
-    else:
-        expire = datetime.utcnow() + timedelta(hours=24)
-    to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
-    return encoded_jwt
-
-def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="无法验证凭据",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-    try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        phone: str = payload.get("sub")
-        if phone is None:
-            raise credentials_exception
-    except jwt.PyJWTError:
-        raise credentials_exception
-    user = db.query(User).filter(User.phone == phone).first()
-    if user is None:
-        raise credentials_exception
-    return user
-
-@router.post("/register", response_model=UserResponse)
-def register(user_data: UserCreate, db: Session = Depends(get_db)):
-    existing_user = db.query(User).filter(User.phone == user_data.phone).first()
-    if existing_user:
-        raise HTTPException(status_code=400, detail="该手机号已注册")
-    
-    hashed_password = get_password_hash(user_data.password)
-    new_user = User(
-        phone=user_data.phone,
-        password=hashed_password,
-        username=user_data.username or f"用户{user_data.phone[-4:]}"
-    )
-    db.add(new_user)
-    db.commit()
-    db.refresh(new_user)
-    return new_user
-
-@router.post("/login", response_model=Token)
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.phone == form_data.username).first()
-    if not user or not verify_password(form_data.password, user.password):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="手机号或密码错误",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    access_token = create_access_token(data={"sub": user.phone})
-    return {"access_token": access_token, "token_type": "bearer"}
-
-@router.get("/me", response_model=UserResponse)
-def get_current_user_info(current_user: User = Depends(get_current_user)):
-    return current_user
-
-@router.put("/me", response_model=UserResponse)
-def update_user_info(
-    username: Optional[str] = None,
-    avatar: Optional[str] = None,
+@router.post("/", response_model=OrderResponse)
+def create_order(
+    order_data: OrderCreate,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    if username:
-        current_user.username = username
-    if avatar:
-        current_user.avatar = avatar
+    cart_items = db.query(CartItem).filter(
+        CartItem.user_id == current_user.id,
+        CartItem.selected == True
+    ).all()
+    
+    if not cart_items:
+        raise HTTPException(status_code=400, detail="购物车为空")
+    
+    product_amount = 0.0
+    order_items = []
+    
+    for cart_item in cart_items:
+        product = db.query(Product).filter(Product.id == cart_item.product_id).first()
+        if not product:
+            raise HTTPException(status_code=404, detail=f"商品 {cart_item.product_id} 不存在")
+        if product.stock < cart_item.quantity:
+            raise HTTPException(status_code=400, detail=f"商品 {product.name} 库存不足")
+        
+        item_total = product.price * cart_item.quantity
+        product_amount += item_total
+        
+        order_item = OrderItem(
+            product_id=product.id,
+            product_name=product.name,
+            product_image=product.image,
+            price=product.price,
+            quantity=cart_item.quantity,
+            total_price=item_total
+        )
+        order_items.append(order_item)
+    
+    delivery_fee = 0.0
+    if order_data.delivery_type == "delivery":
+        if not order_data.address_id:
+            raise HTTPException(status_code=400, detail="请选择收货地址")
+        
+        address = db.query(Address).filter(
+            Address.id == order_data.address_id,
+            Address.user_id == current_user.id
+        ).first()
+        if not address:
+            raise HTTPException(status_code=404, detail="收货地址不存在")
+        
+        if product_amount < FREE_DELIVERY_THRESHOLD:
+            delivery_fee = DELIVERY_FEE
+    else:
+        if not order_data.store_id:
+            raise HTTPException(status_code=400, detail="请选择门店")
+        
+        store = db.query(Store).filter(
+            Store.id == order_data.store_id,
+            Store.is_active == True
+        ).first()
+        if not store:
+            raise HTTPException(status_code=404, detail="门店不存在")
+    
+    total_amount = product_amount + delivery_fee
+    
+    order = Order(
+        order_no=generate_order_no(),
+        user_id=current_user.id,
+        address_id=order_data.address_id,
+        store_id=order_data.store_id,
+        delivery_type=order_data.delivery_type,
+        total_amount=total_amount,
+        product_amount=product_amount,
+        delivery_fee=delivery_fee,
+        status="pending_payment",
+        payment_method=order_data.payment_method,
+        remark=order_data.remark
+    )
+    
+    db.add(order)
+    db.flush()
+    
+    for order_item in order_items:
+        order_item.order_id = order.id
+        db.add(order_item)
+        
+        product = db.query(Product).filter(Product.id == order_item.product_id).first()
+        product.stock -= order_item.quantity
+    
+    db.query(CartItem).filter(
+        CartItem.user_id == current_user.id,
+        CartItem.selected == True
+    ).delete()
+    
     db.commit()
-    db.refresh(current_user)
-    return current_user
+    db.refresh(order)
+    
+    return OrderResponse.model_validate(order)
+
+@router.get("/", response_model=OrderListResponse)
+def get_orders(
+    status: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 20,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    query = db.query(Order).filter(Order.user_id == current_user.id)
+    
+    if status:
+        query = query.filter(Order.status == status)
+    
+    total = query.count()
+    orders = query.order_by(Order.created_at.desc()).offset(
+        (page - 1) * page_size
+    ).limit(page_size).all()
+    
+    return OrderListResponse(
+        total=total,
+        orders=[OrderResponse.model_validate(o) for o in orders]
+    )
+
+@router.get("/{order_id}", response_model=OrderResponse)
+def get_order_detail(
+    order_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    order = db.query(Order).filter(
+        Order.id == order_id,
+        Order.user_id == current_user.id
+    ).first()
+    
+    if not order:
+        raise HTTPException(status_code=404, detail="订单不存在")
+    
+    return OrderResponse.model_validate(order)
+
+@router.post("/{order_id}/pay")
+def pay_order(
+    order_id: int,
+    payment_method: str = "wechat",
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    order = db.query(Order).filter(
+        Order.id == order_id,
+        Order.user_id == current_user.id
+    ).first()
+    
+    if not order:
+        raise HTTPException(status_code=404, detail="订单不存在")
+    
+    if order.status != "pending_payment":
+        raise HTTPException(status_code=400, detail="订单状态不正确")
+    
+    order.status = "pending_delivery" if order.delivery_type == "delivery" else "pending_pickup"
+    order.payment_method = payment_method
+    order.payment_time = datetime.now()
+    
+    db.commit()
+    
+    return {"message": "支付成功", "order_no": order.order_no}
+
+@router.post("/{order_id}/cancel")
+def cancel_order(
+    order_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    order = db.query(Order).filter(
+        Order.id == order_id,
+        Order.user_id == current_user.id
+    ).first()
+    
+    if not order:
+        raise HTTPException(status_code=404, detail="订单不存在")
+    
+    if order.status not in ["pending_payment"]:
+        raise HTTPException(status_code=400, detail="订单无法取消")
+    
+    for item in order.items:
+        product = db.query(Product).filter(Product.id == item.product_id).first()
+        if product:
+            product.stock += item.quantity
+    
+    order.status = "cancelled"
+    db.commit()
+    
+    return {"message": "订单已取消"}
+
+@router.post("/{order_id}/confirm")
+def confirm_receipt(
+    order_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    order = db.query(Order).filter(
+        Order.id == order_id,
+        Order.user_id == current_user.id
+    ).first()
+    
+    if not order:
+        raise HTTPException(status_code=404, detail="订单不存在")
+    
+    if order.status not in ["pending_delivery", "pending_pickup", "delivering"]:
+        raise HTTPException(status_code=400, detail="订单状态不正确")
+    
+    order.status = "completed"
+    db.commit()
+    
+    return {"message": "确认收货成功"}

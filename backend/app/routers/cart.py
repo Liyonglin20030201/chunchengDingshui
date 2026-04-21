@@ -1,96 +1,175 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from datetime import datetime, timedelta
-from typing import Optional
-import bcrypt
-import jwt
+from typing import List
 from app.database import get_db
-from app.models import User
-from app.schemas import UserCreate, UserResponse, Token, UserLogin
-from app.config import settings
+from app.models import User, CartItem, Product
+from app.schemas import CartItemCreate, CartItemUpdate, CartSummary, CartItemResponse
+from app.routers.auth import get_current_user
 
 router = APIRouter()
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return bcrypt.checkpw(plain_password.encode('utf-8'), hashed_password.encode('utf-8'))
-
-def get_password_hash(password: str) -> str:
-    return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
-    to_encode = data.copy()
-    if expires_delta:
-        expire = datetime.utcnow() + expires_delta
-    else:
-        expire = datetime.utcnow() + timedelta(hours=24)
-    to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
-    return encoded_jwt
-
-def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="无法验证凭据",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-    try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        phone: str = payload.get("sub")
-        if phone is None:
-            raise credentials_exception
-    except jwt.PyJWTError:
-        raise credentials_exception
-    user = db.query(User).filter(User.phone == phone).first()
-    if user is None:
-        raise credentials_exception
-    return user
-
-@router.post("/register", response_model=UserResponse)
-def register(user_data: UserCreate, db: Session = Depends(get_db)):
-    existing_user = db.query(User).filter(User.phone == user_data.phone).first()
-    if existing_user:
-        raise HTTPException(status_code=400, detail="该手机号已注册")
-    
-    hashed_password = get_password_hash(user_data.password)
-    new_user = User(
-        phone=user_data.phone,
-        password=hashed_password,
-        username=user_data.username or f"用户{user_data.phone[-4:]}"
-    )
-    db.add(new_user)
-    db.commit()
-    db.refresh(new_user)
-    return new_user
-
-@router.post("/login", response_model=Token)
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.phone == form_data.username).first()
-    if not user or not verify_password(form_data.password, user.password):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="手机号或密码错误",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    access_token = create_access_token(data={"sub": user.phone})
-    return {"access_token": access_token, "token_type": "bearer"}
-
-@router.get("/me", response_model=UserResponse)
-def get_current_user_info(current_user: User = Depends(get_current_user)):
-    return current_user
-
-@router.put("/me", response_model=UserResponse)
-def update_user_info(
-    username: Optional[str] = None,
-    avatar: Optional[str] = None,
+@router.get("/", response_model=CartSummary)
+def get_cart(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    if username:
-        current_user.username = username
-    if avatar:
-        current_user.avatar = avatar
+    cart_items = db.query(CartItem).filter(
+        CartItem.user_id == current_user.id
+    ).order_by(CartItem.created_at.desc()).all()
+    
+    items_response = []
+    total_count = 0
+    total_amount = 0.0
+    selected_count = 0
+    selected_amount = 0.0
+    
+    for item in cart_items:
+        product = db.query(Product).filter(Product.id == item.product_id).first()
+        if product:
+            item_response = CartItemResponse(
+                id=item.id,
+                product_id=item.product_id,
+                product_name=product.name,
+                product_image=product.image,
+                price=product.price,
+                quantity=item.quantity,
+                selected=item.selected,
+                created_at=item.created_at
+            )
+            items_response.append(item_response)
+            
+            total_count += item.quantity
+            total_amount += product.price * item.quantity
+            
+            if item.selected:
+                selected_count += item.quantity
+                selected_amount += product.price * item.quantity
+    
+    return CartSummary(
+        items=items_response,
+        total_count=total_count,
+        total_amount=total_amount,
+        selected_count=selected_count,
+        selected_amount=selected_amount
+    )
+
+@router.post("/", response_model=CartItemResponse)
+def add_to_cart(
+    item_data: CartItemCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    product = db.query(Product).filter(
+        Product.id == item_data.product_id,
+        Product.is_active == True
+    ).first()
+    
+    if not product:
+        raise HTTPException(status_code=404, detail="商品不存在")
+    
+    if product.stock < item_data.quantity:
+        raise HTTPException(status_code=400, detail="库存不足")
+    
+    existing_item = db.query(CartItem).filter(
+        CartItem.user_id == current_user.id,
+        CartItem.product_id == item_data.product_id
+    ).first()
+    
+    if existing_item:
+        existing_item.quantity += item_data.quantity
+        if existing_item.quantity > product.stock:
+            existing_item.quantity = product.stock
+        db.commit()
+        db.refresh(existing_item)
+    else:
+        new_item = CartItem(
+            user_id=current_user.id,
+            product_id=item_data.product_id,
+            quantity=item_data.quantity,
+            selected=True
+        )
+        db.add(new_item)
+        db.commit()
+        db.refresh(new_item)
+        existing_item = new_item
+    
+    return CartItemResponse(
+        id=existing_item.id,
+        product_id=existing_item.product_id,
+        product_name=product.name,
+        product_image=product.image,
+        price=product.price,
+        quantity=existing_item.quantity,
+        selected=existing_item.selected,
+        created_at=existing_item.created_at
+    )
+
+@router.put("/{item_id}", response_model=CartItemResponse)
+def update_cart_item(
+    item_id: int,
+    item_data: CartItemUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    cart_item = db.query(CartItem).filter(
+        CartItem.id == item_id,
+        CartItem.user_id == current_user.id
+    ).first()
+    
+    if not cart_item:
+        raise HTTPException(status_code=404, detail="购物车项不存在")
+    
+    product = db.query(Product).filter(Product.id == cart_item.product_id).first()
+    
+    if item_data.quantity is not None:
+        if product and product.stock < item_data.quantity:
+            raise HTTPException(status_code=400, detail="库存不足")
+        cart_item.quantity = item_data.quantity
+    
+    if item_data.selected is not None:
+        cart_item.selected = item_data.selected
+    
     db.commit()
-    db.refresh(current_user)
-    return current_user
+    db.refresh(cart_item)
+    
+    return CartItemResponse(
+        id=cart_item.id,
+        product_id=cart_item.product_id,
+        product_name=product.name if product else "",
+        product_image=product.image if product else None,
+        price=product.price if product else 0,
+        quantity=cart_item.quantity,
+        selected=cart_item.selected,
+        created_at=cart_item.created_at
+    )
+
+@router.delete("/{item_id}")
+def remove_from_cart(
+    item_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    cart_item = db.query(CartItem).filter(
+        CartItem.id == item_id,
+        CartItem.user_id == current_user.id
+    ).first()
+    
+    if not cart_item:
+        raise HTTPException(status_code=404, detail="购物车项不存在")
+    
+    db.delete(cart_item)
+    db.commit()
+    
+    return {"message": "已从购物车移除"}
+
+@router.delete("/")
+def clear_cart(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    db.query(CartItem).filter(
+        CartItem.user_id == current_user.id
+    ).delete()
+    db.commit()
+    
+    return {"message": "购物车已清空"}
