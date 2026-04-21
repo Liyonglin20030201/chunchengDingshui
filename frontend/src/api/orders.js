@@ -1,59 +1,29 @@
-import axios from 'axios'
-import { ElMessage } from 'element-plus'
-import { useUserStore } from '@/stores/user'
+import api from './index'
 
-const api = axios.create({
-  baseURL: 'http://localhost:8000/api',
-  timeout: 10000,
-  headers: {
-    'Content-Type': 'application/json'
-  }
-})
+export const getOrders = (params = {}) => {
+  return api.get('/orders/', { params })
+}
 
-api.interceptors.request.use(
-  (config) => {
-    const token = localStorage.getItem('token')
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`
-    }
-    return config
-  },
-  (error) => {
-    return Promise.reject(error)
-  }
-)
+export const getOrder = (id) => {
+  return api.get(`/orders/${id}/`)
+}
 
-api.interceptors.response.use(
-  (response) => {
-    return response.data
-  },
-  (error) => {
-    if (error.response) {
-      const { status, data } = error.response
-      switch (status) {
-        case 401:
-          ElMessage.error('登录已过期，请重新登录')
-          const userStore = useUserStore()
-          userStore.logout()
-          window.location.href = '/login'
-          break
-        case 403:
-          ElMessage.error('没有权限访问')
-          break
-        case 404:
-          ElMessage.error('请求的资源不存在')
-          break
-        case 500:
-          ElMessage.error('服务器错误')
-          break
-        default:
-          ElMessage.error(data.detail || '请求失败')
-      }
-    } else {
-      ElMessage.error('网络错误，请稍后重试')
-    }
-    return Promise.reject(error)
-  }
-)
+export const getOrderByNo = (orderNo) => {
+  return api.get(`/orders/by_no/${orderNo}/`)
+}
 
-export default api
+export const createOrder = (data) => {
+  return api.post('/orders/', data)
+}
+
+export const payOrder = (orderId, paymentMethod) => {
+  return api.post(`/orders/${orderId}/pay/`, { payment_method: paymentMethod })
+}
+
+export const cancelOrder = (orderId) => {
+  return api.post(`/orders/${orderId}/cancel/`)
+}
+
+export const confirmReceipt = (orderId) => {
+  return api.post(`/orders/${orderId}/confirm/`)
+}

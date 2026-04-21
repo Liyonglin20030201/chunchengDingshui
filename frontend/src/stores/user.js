@@ -56,7 +56,6 @@ export const useUserStore = defineStore('user', () => {
     token.value = ''
     userInfo.value = null
     localStorage.removeItem('token')
-    ElMessage.success('已退出登录')
   }
 
   return {

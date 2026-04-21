@@ -1,59 +1,25 @@
-import axios from 'axios'
-import { ElMessage } from 'element-plus'
-import { useUserStore } from '@/stores/user'
+import api from './index'
 
-const api = axios.create({
-  baseURL: 'http://localhost:8000/api',
-  timeout: 10000,
-  headers: {
-    'Content-Type': 'application/json'
-  }
-})
+export const getCart = () => {
+  return api.get('/cart/')
+}
 
-api.interceptors.request.use(
-  (config) => {
-    const token = localStorage.getItem('token')
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`
-    }
-    return config
-  },
-  (error) => {
-    return Promise.reject(error)
-  }
-)
+export const addToCart = (productId, quantity = 1) => {
+  return api.post('/cart/add/', { product_id: productId, quantity })
+}
 
-api.interceptors.response.use(
-  (response) => {
-    return response.data
-  },
-  (error) => {
-    if (error.response) {
-      const { status, data } = error.response
-      switch (status) {
-        case 401:
-          ElMessage.error('登录已过期，请重新登录')
-          const userStore = useUserStore()
-          userStore.logout()
-          window.location.href = '/login'
-          break
-        case 403:
-          ElMessage.error('没有权限访问')
-          break
-        case 404:
-          ElMessage.error('请求的资源不存在')
-          break
-        case 500:
-          ElMessage.error('服务器错误')
-          break
-        default:
-          ElMessage.error(data.detail || '请求失败')
-      }
-    } else {
-      ElMessage.error('网络错误，请稍后重试')
-    }
-    return Promise.reject(error)
-  }
-)
+export const updateCartItem = (itemId, quantity) => {
+  return api.put(`/cart/${itemId}/`, { quantity })
+}
 
-export default api
+export const removeFromCart = (itemId) => {
+  return api.delete(`/cart/${itemId}/`)
+}
+
+export const clearCart = () => {
+  return api.delete('/cart/clear/')
+}
+
+export const getCartSummary = () => {
+  return api.get('/cart/summary/')
+}

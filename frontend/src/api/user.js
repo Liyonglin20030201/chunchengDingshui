@@ -1,59 +1,37 @@
-import axios from 'axios'
-import { ElMessage } from 'element-plus'
-import { useUserStore } from '@/stores/user'
+import api from './index'
 
-const api = axios.create({
-  baseURL: 'http://localhost:8000/api',
-  timeout: 10000,
-  headers: {
-    'Content-Type': 'application/json'
-  }
-})
+export const login = (phone, password) => {
+  return api.post('/auth/login/', { phone, password })
+}
 
-api.interceptors.request.use(
-  (config) => {
-    const token = localStorage.getItem('token')
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`
-    }
-    return config
-  },
-  (error) => {
-    return Promise.reject(error)
-  }
-)
+export const register = (phone, password, username) => {
+  return api.post('/auth/register/', { phone, password, username })
+}
 
-api.interceptors.response.use(
-  (response) => {
-    return response.data
-  },
-  (error) => {
-    if (error.response) {
-      const { status, data } = error.response
-      switch (status) {
-        case 401:
-          ElMessage.error('登录已过期，请重新登录')
-          const userStore = useUserStore()
-          userStore.logout()
-          window.location.href = '/login'
-          break
-        case 403:
-          ElMessage.error('没有权限访问')
-          break
-        case 404:
-          ElMessage.error('请求的资源不存在')
-          break
-        case 500:
-          ElMessage.error('服务器错误')
-          break
-        default:
-          ElMessage.error(data.detail || '请求失败')
-      }
-    } else {
-      ElMessage.error('网络错误，请稍后重试')
-    }
-    return Promise.reject(error)
-  }
-)
+export const getUserInfo = () => {
+  return api.get('/auth/me/')
+}
 
-export default api
+export const updateUserInfo = (data) => {
+  return api.put('/auth/me/', data)
+}
+
+export const getAddresses = () => {
+  return api.get('/addresses/')
+}
+
+export const addAddress = (data) => {
+  return api.post('/addresses/', data)
+}
+
+export const updateAddress = (id, data) => {
+  return api.put(`/addresses/${id}/`, data)
+}
+
+export const deleteAddress = (id) => {
+  return api.delete(`/addresses/${id}/`)
+}
+
+export const setDefaultAddress = (id) => {
+  return api.post(`/addresses/${id}/set_default/`)
+}
